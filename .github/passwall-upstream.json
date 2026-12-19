@@ -1,8 +1,8 @@
 {
-  "checked_at": "2026-12-16T21:45:17+00:00",
+  "checked_at": "2026-12-19T22:10:48+00:00",
   "commits": {
-    "passwall_luci": "bb0a007a778ab643c4b9a700c89f21316664d696",
-    "passwall_packages": "aa4d4d7cc8b3e3dc954abbe736c07dc51080a35d",
+    "passwall_luci": "14260baa9c4bc035d7d625ff870a967ca5a2cc09",
+    "passwall_packages": "bebbcc24c9d6b2736763d0b35f478ca294d4d52c",
     "golang": "f6dc3b9748b0ed1ed38933f913e1516e187868d2",
     "packages": "e05f5b7af7951c3ec5013a921f22c93b9c8f27f0",
     "luci": "fc5bc1c208cbdc6c32a796abc4963a2bddc10ca9",
