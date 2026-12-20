@@ -40,7 +40,7 @@ jobs:
       changed: ${{ steps.update.outputs.changed }}
       source_ref: ${{ steps.commit.outputs.source_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: openwrt-24.10-6.6
       - name: Check upstream

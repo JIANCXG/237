@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           fetch-depth: 1
@@ -67,7 +67,7 @@ jobs:
       # Keep the mirror separate from tracked MTK archives in dl/.
       - name: Restore source mirror
         id: mirror
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/ax3000t-mirror
           key: ax3000t-dl-v1-${{ hashFiles('feeds.conf.default', 'defconfig/mt7981-ax3000t.config', '.github/passwall-upstream.json') }}
@@ -101,7 +101,7 @@ jobs:
         run: python3 scripts/collect-ax3000t.py
 
       - name: Upload firmware
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: xiaomi-ax3000t-mtkuboot-112m-firmware
           if-no-files-found: error
@@ -111,7 +111,7 @@ jobs:
 
       - name: Upload configuration and diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ax3000t-failed-config
           if-no-files-found: ignore
@@ -137,10 +137,10 @@ jobs:
       FINGERPRINT: ${{ needs.build.outputs.fingerprint }}
       RELEASE_TAG: ax3000t-passwall-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: openwrt-24.10-6.6
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: xiaomi-ax3000t-mtkuboot-112m-firmware
           path: firmware
