@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Refresh all pinned firmware feeds at most once every 72 hours."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -75,7 +76,9 @@ def refresh(root=ROOT, force=False, now=None, resolve=remote_commit):
         print("Less than 72 hours since the last successful check; skipping.")
         return False
     # Resolve every source before modifying files; failed checks are retried next hour.
-    commits = {name: resolve(*source) for name, source in SOURCES.items()}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {name: pool.submit(resolve, *source) for name, source in SOURCES.items()}
+        commits = {name: job.result() for name, job in jobs.items()}
     changed = any(lock["commits"].get(name) != sha for name, sha in commits.items())
     feeds_path = root / "feeds.conf.default"
     feeds = feeds_path.read_text(encoding="utf-8")

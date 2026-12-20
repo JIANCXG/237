@@ -7,9 +7,14 @@ set -euo pipefail
 go_commit=$(python3 -c 'import json; print(json.load(open(".github/passwall-upstream.json"))["commits"]["golang"])')
 go_source="$PWD/feeds/passwall_golang"
 if [ ! -d "$go_source/.git" ]; then
-  git clone --no-checkout https://github.com/sbwml/packages_lang_golang.git "$go_source"
+  git init -q "$go_source"
+  git -C "$go_source" remote add origin https://github.com/sbwml/packages_lang_golang.git
 fi
-git -C "$go_source" fetch origin "$go_commit"
+if ! git -C "$go_source" cat-file -e "$go_commit^{commit}" 2>/dev/null; then
+  # Never substitute the branch tip if fetching by SHA fails.
+  git -C "$go_source" fetch --no-tags --depth=1 origin "$go_commit" ||
+    git -C "$go_source" fetch origin '+refs/heads/*:refs/remotes/origin/*'
+fi
 git -C "$go_source" checkout --detach "$go_commit"
 rm -rf feeds/packages/lang/golang
 mkdir -p feeds/packages/lang/golang

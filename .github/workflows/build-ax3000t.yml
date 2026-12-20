@@ -1,6 +1,8 @@
 name: Build AX3000T MTK U-Boot 112M Firmware
 
 on:
+  push:
+    branches: ['ci-test/**']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -30,6 +32,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Test build scripts
+        run: |
+          bash -n scripts/prepare-passwall.sh
+          perl -c scripts/download.pl
+          python3 -m unittest discover -s scripts/tests -v
+
       - name: Identify exact build source
         id: source
         run: |
@@ -54,108 +62,39 @@ jobs:
 
           make defconfig
           cp .config ax3000t.build.config
-          grep -qx 'CONFIG_PACKAGE_smartdns=y' .config
-          for symbol in PACKAGE_luci-app-passwall_INCLUDE_SingBox PACKAGE_sing-box SING_BOX_BUILD_QUIC SING_BOX_BUILD_UTLS; do
-            grep -qx "CONFIG_${symbol}=y" .config || { echo "Missing required option: $symbol"; exit 1; }
-          done
+          python3 scripts/verify-ax3000t.py config
 
-          # In per-device mode, platform defaults may be m (package only), not y (installed).
-          grep -E '^CONFIG_PACKAGE_(kmod-mt7915e|kmod-mt7981-firmware|mt7981-wo-firmware|wpad-openssl|kmod-wireguard)=' .config || true
-
-          grep -qx 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-mtkuboot=y' .config
-          test "$(grep -c '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config)" -eq 1
-
-          # Fail before compiling if configuration resolution changes the Wi-Fi stack.
-          for symbol in TARGET_mediatek_filogic TARGET_ROOTFS_INITRAMFS MTK_FIRST_IF_MT7981 MTK_CONNINFRA_APSOC_MT7981 PACKAGE_kmod-mt_wifi PACKAGE_kmod-conninfra PACKAGE_kmod-warp PACKAGE_mtwifi-cfg PACKAGE_luci-app-mtwifi-cfg PACKAGE_luci-app-passwall PACKAGE_luci-i18n-passwall-zh-cn PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy PACKAGE_xray-core PACKAGE_gawk PACKAGE_grep PACKAGE_sed PACKAGE_coreutils-sort PACKAGE_adblock-fast PACKAGE_luci-app-adblock-fast PACKAGE_luci-i18n-adblock-fast-zh-cn PACKAGE_luci-ssl-openssl PACKAGE_libustream-openssl; do
-            grep -qx "CONFIG_${symbol}=y" .config || { echo "Missing required option: $symbol"; exit 1; }
-          done
-          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2=y$' .config; then
-            echo 'PassWall2 must be replaced by PassWall'
-            exit 1
-          fi
-          if grep -E '^CONFIG_PACKAGE_(luci-ssl|libustream-mbedtls|libustream-wolfssl)=y$' .config; then
-            echo "Conflicting LuCI HTTPS/libustream backend selected"
-            exit 1
-          fi
-          if grep -E '^CONFIG_PACKAGE_(kmod-mt7915e|kmod-mt7981-firmware|mt7981-wo-firmware|wpad-openssl)=y$' .config; then
-            echo "Unexpected mt76 Wi-Fi packages selected for installation"
-            exit 1
-          fi
-          if grep -Eq '^CONFIG_PACKAGE_(luci-app-samba4|luci-i18n-samba4[^=]*|samba4[^=]*)=[ym]$' .config; then
-            echo "Samba4 must be disabled"
-            exit 1
-          fi
-          if grep -E '^CONFIG_PACKAGE_(luci-app-wol|etherwake|wol|luci-proto-wireguard|wireguard-tools|kmod-wireguard)=y$' .config; then
-            echo "Wake-on-LAN and WireGuard must be disabled"
-            exit 1
-          fi
+      # Keep the mirror separate from tracked MTK archives in dl/.
+      - name: Restore source mirror
+        id: mirror
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ax3000t-mirror
+          key: ax3000t-dl-v1-${{ hashFiles('feeds.conf.default', 'defconfig/mt7981-ax3000t.config', '.github/passwall-upstream.json') }}
+          restore-keys: ax3000t-dl-v1-
 
       - name: Download sources
-        run: make download -j2
+        run: |
+          mirror="$RUNNER_TEMP/ax3000t-mirror"
+          if [[ -d "$mirror" ]]; then
+            export CI_SHA256_MIRROR="file://$mirror"
+          fi
+          make download -j2
+
+      - name: Refresh source mirror
+        if: steps.mirror.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          git ls-files -- dl/ | sed 's|^dl/|/|' > "$RUNNER_TEMP/tracked-dl"
+          rsync -a --delete-excluded --exclude-from="$RUNNER_TEMP/tracked-dl" \
+            --exclude='.*' --exclude='*.dl' --exclude='*.hash' dl/ "$RUNNER_TEMP/ax3000t-mirror/"
 
       - name: Compile
         run: make -j2 V=s
 
       - name: Verify firmware packages and migration image
         run: |
-          shopt -s nullglob
-          # TARGET_MULTI_PROFILE emits a target-level manifest without a device suffix.
-          manifests=(bin/targets/mediatek/filogic/*.manifest)
-          test "${#manifests[@]}" -eq 1
-          for package in kmod-mt_wifi kmod-conninfra kmod-warp mtwifi-cfg luci-app-mtwifi-cfg luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box gawk grep sed coreutils-sort adblock-fast luci-app-adblock-fast luci-i18n-adblock-fast-zh-cn luci-ssl-openssl; do
-            grep -q "^${package} " "${manifests[0]}" || { echo "Missing firmware package: $package"; exit 1; }
-          done
-          if grep -q '^luci-app-passwall2 ' "${manifests[0]}"; then
-            echo 'Unexpected PassWall2 package in firmware'
-            exit 1
-          fi
-          grep -Eq '^libustream-openssl[^ ]* ' "${manifests[0]}"
-          test "$(grep -Ec '^libustream-(openssl|mbedtls|wolfssl)[^ ]* ' "${manifests[0]}")" -eq 1
-          if grep -Eq '^(kmod-mt7915e|kmod-mt7981-firmware|mt7981-wo-firmware|wpad-openssl) ' "${manifests[0]}"; then
-            echo "Unexpected mt76 Wi-Fi packages in firmware"
-            exit 1
-          fi
-          if grep -Eq '^(luci-app-samba4|luci-i18n-samba4[^ ]*|samba4[^ ]*) ' "${manifests[0]}"; then
-            echo "Unexpected Samba4 package in firmware"
-            exit 1
-          fi
-          factory_images=(bin/targets/mediatek/filogic/*xiaomi_mi-router-ax3000t-mtkuboot-squashfs-factory.bin)
-          upgrade_images=(bin/targets/mediatek/filogic/*xiaomi_mi-router-ax3000t-mtkuboot-squashfs-sysupgrade.bin)
-          if grep -Eq '^(luci-app-wol|etherwake|wol|luci-proto-wireguard|wireguard-tools|kmod-wireguard) ' "${manifests[0]}"; then
-            echo "Unexpected Wake-on-LAN or WireGuard package in firmware"
-            exit 1
-          fi
-          test "${#factory_images[@]}" -eq 1
-          test -s "${factory_images[0]}"
-          test "${#upgrade_images[@]}" -eq 1
-          test -s "${upgrade_images[0]}"
-          # Ensure the firmware contains the upgraded Dnsmasq, not a feed duplicate.
-          dnsmasq_recipe=package/network/services/dnsmasq/Makefile
-          dnsmasq_version=$(sed -n 's/^PKG_UPSTREAM_VERSION:=//p' "$dnsmasq_recipe")
-          dnsmasq_release=$(sed -n 's/^PKG_RELEASE:=//p' "$dnsmasq_recipe")
-          dnsmasq_actual=$(awk '$1 == "dnsmasq-full" {print $3}' "${manifests[0]}")
-          if [[ "$dnsmasq_actual" != "$dnsmasq_version-r$dnsmasq_release" ]]; then
-            echo "Version mismatch for dnsmasq-full: expected $dnsmasq_version-r$dnsmasq_release, installed ${dnsmasq_actual:-<missing>}"
-            exit 1
-          fi
-          # Verify installed versions against the pinned upstream recipes.
-          for spec in 'luci-app-passwall:passwall_luci/luci-app-passwall' 'xray-core:passwall_packages/xray-core' 'sing-box:passwall_packages/sing-box' 'smartdns:passwall_packages/smartdns'; do
-            package=${spec%%:*}
-            recipe=${spec#*:}
-            version=$(sed -n 's/^PKG_VERSION:=//p' "feeds/$recipe/Makefile")
-            release=$(sed -n 's/^PKG_RELEASE:=//p' "feeds/$recipe/Makefile")
-            if [[ -z "$version" || -z "$release" ]]; then
-              echo "Cannot read package version/release: feeds/$recipe/Makefile"
-              exit 1
-            fi
-            # OpenWrt 24.10 appends -r<release>, unlike the older 21.02 format.
-            expected="$version-r$release"
-            actual=$(awk -v name="$package" '$1 == name {print $3}' "${manifests[0]}")
-            if [[ "$actual" != "$expected" ]]; then
-              echo "Version mismatch for $package: expected $expected, installed ${actual:-<missing>}"
-              exit 1
-            fi
-          done
+          python3 scripts/verify-ax3000t.py firmware
           cp .github/passwall-upstream.json bin/targets/mediatek/filogic/passwall-upstream.json
 
       - name: Collect release assets and SHA256 checksums
@@ -167,6 +106,7 @@ jobs:
           name: xiaomi-ax3000t-mtkuboot-112m-firmware
           if-no-files-found: error
           path: firmware/
+          compression-level: 0
           retention-days: 30
 
       - name: Upload configuration and diagnostics on failure
@@ -181,6 +121,7 @@ jobs:
             bin/targets/mediatek/filogic/profiles.json
 
   publish:
+    if: github.ref == 'refs/heads/openwrt-24.10-6.6'
     needs: build
     runs-on: ubuntu-22.04
     timeout-minutes: 10

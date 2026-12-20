@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Event
 import unittest
 
 
@@ -16,6 +17,7 @@ def load(name, filename):
 
 
 updater = load("updater", "update-passwall.py")
+verify = load("verify", "verify-ax3000t.py")
 collector = load("collector", "collect-ax3000t.py")
 
 
@@ -123,6 +125,42 @@ class ReleaseTests(unittest.TestCase):
             updater.refresh(self.root, force=True, now=self.now, resolve=lambda *args: "a" * 40)
         self.assertEqual(before, (self.lock.read_bytes(), feeds.read_bytes()))
 
+    def test_parallel_refresh_at_exact_boundary(self):
+        ready = Event()
+
+        def resolve(url, branch):
+            if (url, branch) == updater.SOURCES['passwall_luci']:
+                self.assertTrue(ready.wait(5), 'resolvers did not overlap')
+            else:
+                ready.set()
+            return 'b' * 40
+
+        deadline = self.now + timedelta(hours=72)
+        self.assertFalse(updater.refresh(self.root, now=deadline - timedelta(seconds=1),
+                                         resolve=lambda *args: self.fail('early refresh')))
+        self.assertTrue(updater.refresh(self.root, now=deadline, resolve=resolve))
+        self.assertEqual(list(json.loads(self.lock.read_text())['commits']), list(updater.SOURCES))
+
+    def test_multiblock_image(self):
+        target = self.make_assets()
+        image = next(target.glob('*factory.bin'))
+        image.write_bytes(b'x' * (2 * 1024 * 1024 + 1))
+        collector.collect(self.root)
+        sums = (self.root / 'firmware/sha256sums').read_text().splitlines()
+        self.assertIn(f'{hashlib.sha256(image.read_bytes()).hexdigest()}  {image.name}', sums)
+
+    def test_empty_image(self):
+        next(self.make_assets().glob('*factory.bin')).write_bytes(b'')
+        with self.assertRaises(ValueError):
+            collector.collect(self.root)
+
+    def test_duplicate_upgrade(self):
+        target = self.make_assets()
+        image = next(target.glob('*sysupgrade.bin'))
+        (target / ('extra-' + image.name)).write_bytes(b'extra')
+        with self.assertRaises(ValueError):
+            collector.collect(self.root)
+
     def make_assets(self):
         target = self.root / "bin/targets/mediatek/filogic"
         target.mkdir(parents=True)
@@ -161,6 +199,38 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             collector.collect(self.root)
         self.assertFalse((self.root / "firmware").exists())
+
+
+class VerificationTests(unittest.TestCase):
+    def test_config_modules_and_conflicts(self):
+        lines = ['CONFIG_' + key + '=y' for key in verify.OPTIONS]
+        lines += ['CONFIG_PACKAGE_' + name + '=y' for name in verify.REQUIRED]
+        lines.append('CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-mtkuboot=y')
+        verify.verify_config(lines + ['CONFIG_PACKAGE_kmod-mt7915e=m'])
+        for conflict in ['PACKAGE_kmod-mt7915e=y', 'PACKAGE_samba4-server=m',
+                         'PACKAGE_luci-ssl=y', 'PACKAGE_luci-app-passwall2=y',
+                         'TARGET_DEVICE_mediatek_filogic_DEVICE_other=y']:
+            with self.subTest(conflict=conflict), self.assertRaises(ValueError):
+                verify.verify_config(lines + ['CONFIG_' + conflict])
+        lines.remove('CONFIG_SING_BOX_BUILD_QUIC=y')
+        with self.assertRaises(ValueError):
+            verify.verify_config(lines)
+
+    def test_manifest_versions_and_tls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, path in verify.RECIPES.items():
+                (root / path).mkdir(parents=True)
+                key = 'PKG_UPSTREAM_VERSION' if name == 'dnsmasq-full' else 'PKG_VERSION'
+                (root / path / 'Makefile').write_text(key + ':=1\nPKG_RELEASE:=2\n')
+            lines = [name + ' - 1-r2' for name in verify.REQUIRED]
+            lines += ['libustream-openssl20201210 - 1-r2', 'dnsmasq-full - 1-r2']
+            verify.verify_manifest(lines, root)
+            for extra in ['libustream-wolfssl - 1', 'wireguard-tools - 1', 'samba4-server - 1']:
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    verify.verify_manifest(lines + [extra], root)
+            with self.assertRaises(ValueError):
+                verify.verify_manifest(lines[:-1] + ['dnsmasq-full - 1-r3'], root)
 
 
 if __name__ == "__main__":

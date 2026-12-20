@@ -256,6 +256,10 @@ sub cleanup
 }
 
 @mirrors = localmirrors();
+# CI cache is an optional mirror, never a replacement for hash verification.
+if ($ENV{CI_SHA256_MIRROR} && $file_hash =~ /^[a-fA-F0-9]{64}$/) {
+	unshift @mirrors, $ENV{CI_SHA256_MIRROR};
+}
 
 foreach my $mirror (@ARGV) {
 	if ($mirror =~ /^\@SF\/(.+)$/) {
