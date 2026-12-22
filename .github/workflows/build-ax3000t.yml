@@ -35,6 +35,7 @@ jobs:
       - name: Test build scripts
         run: |
           bash -n scripts/prepare-passwall.sh
+          bash -n scripts/build-ax3000t.sh
           perl -c scripts/download.pl
           python3 -m unittest discover -s scripts/tests -v
 
@@ -63,6 +64,7 @@ jobs:
           make defconfig
           cp .config ax3000t.build.config
           python3 scripts/verify-ax3000t.py config
+          echo "toolchain=$(git rev-parse HEAD:toolchain HEAD:tools HEAD:include HEAD:rules.mk | sha256sum | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
       # Keep the mirror separate from tracked MTK archives in dl/.
       - name: Restore source mirror
@@ -70,8 +72,8 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/ax3000t-mirror
-          key: ax3000t-dl-v1-${{ hashFiles('feeds.conf.default', 'defconfig/mt7981-ax3000t.config', '.github/passwall-upstream.json') }}
-          restore-keys: ax3000t-dl-v1-
+          key: ax3000t-dl-v2-${{ steps.source.outputs.fingerprint }}
+          restore-keys: ax3000t-dl-v2-
 
       - name: Download sources
         run: |
@@ -79,7 +81,7 @@ jobs:
           if [[ -d "$mirror" ]]; then
             export CI_SHA256_MIRROR="file://$mirror"
           fi
-          make download -j2
+          bash scripts/build-ax3000t.sh download
 
       - name: Refresh source mirror
         if: steps.mirror.outputs.cache-hit != 'true'
@@ -89,8 +91,17 @@ jobs:
           rsync -a --delete-excluded --exclude-from="$RUNNER_TEMP/tracked-dl" \
             --exclude='.*' --exclude='*.dl' --exclude='*.hash' dl/ "$RUNNER_TEMP/ax3000t-mirror/"
 
+      - name: Restore compiler cache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ax3000t-cc-v1-${{ runner.arch }}-${{ env.toolchain }}-${{ hashFiles('defconfig/mt7981-ax3000t.config') }}-${{ steps.source.outputs.fingerprint }}
+          restore-keys: ax3000t-cc-v1-${{ runner.arch }}-${{ env.toolchain }}-${{ hashFiles('defconfig/mt7981-ax3000t.config') }}-
+
       - name: Compile
-        run: make -j2 V=s
+        run: |
+          bash scripts/build-ax3000t.sh compile
+          cmp ax3000t.build.config .config
 
       - name: Verify firmware packages and migration image
         run: |
@@ -99,6 +110,36 @@ jobs:
 
       - name: Collect release assets and SHA256 checksums
         run: python3 scripts/collect-ax3000t.py
+
+      - name: Compare packages and sizes with last release
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -r .release_tag .github/ax3000t-last-success.json)
+          gh release view "$tag" --json assets > "$RUNNER_TEMP/assets.json"
+          gh release download "$tag" -p '*.manifest' -D "$RUNNER_TEMP/baseline"
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          temp = Path(os.environ['RUNNER_TEMP'])
+          print('### Changes since last release')
+          for asset in json.loads((temp / 'assets.json').read_text())['assets']:
+              path = Path('firmware') / asset['name']
+              if path.suffix == '.bin' and path.is_file():
+                  size = path.stat().st_size
+                  delta = size / asset['size'] - 1
+                  flag = ' (check size)' if abs(delta) > .1 else ''
+                  print(f'- {path.name} {size:,} bytes ({delta:+.1%}){flag}')
+          def packages(folder):
+              manifest, = folder.glob('*.manifest')
+              return {line.split()[0]: line.split()[2] for line in manifest.read_text().splitlines() if line.strip()}
+          old, new = packages(temp / 'baseline'), packages(Path('firmware'))
+          for name in sorted(old.keys() | new.keys()):
+              if old.get(name) != new.get(name):
+                  print(f"- {name} {old.get(name, 'absent')} → {new.get(name, 'absent')}")
+          PY
 
       - name: Upload firmware
         uses: actions/upload-artifact@v6
@@ -116,6 +157,7 @@ jobs:
           name: ax3000t-failed-config
           if-no-files-found: ignore
           path: |
+            ax3000t-*.log.gz
             ax3000t.build.config
             bin/targets/mediatek/filogic/*.manifest
             bin/targets/mediatek/filogic/profiles.json
@@ -144,7 +186,17 @@ jobs:
         with:
           name: xiaomi-ax3000t-mtkuboot-112m-firmware
           path: firmware
+      - name: Recheck release against current source
+        id: current
+        run: |
+          git pull --ff-only origin openwrt-24.10-6.6
+          if [[ "$(python3 scripts/update-passwall.py --fingerprint)" == "$FINGERPRINT" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Superseded build. Retaining artifact only." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Publish firmware release
+        if: steps.current.outputs.ready == 'true'
         run: |
           (cd firmware && sha256sum -c sha256sums)
           cat > release-notes.md <<EOF
@@ -174,8 +226,10 @@ jobs:
             --notes-file release-notes.md
           echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
       - name: Record successful release
+        if: steps.current.outputs.ready == 'true'
         run: |
           git pull --ff-only origin openwrt-24.10-6.6
+          [[ "$(python3 scripts/update-passwall.py --fingerprint)" == "$FINGERPRINT" ]] || exit 0
           python3 scripts/update-passwall.py --record-success \
             --source-commit "$SOURCE" --build-fingerprint "$FINGERPRINT" \
             --release-tag "$RELEASE_TAG" \

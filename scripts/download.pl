@@ -177,22 +177,27 @@ sub download
 			make_path($target);
 		}
 
-		if (! open TMPDLS, "find $mirror -follow -name $filename 2>/dev/null |") {
-			print("Failed to search for $filename in $mirror\n");
-			return;
-		}
-
 		my $link;
-
-		while (defined(my $line = readline TMPDLS)) {
-			chomp ($link = $line);
-			if ($. > 1) {
-				print("$. or more instances of $filename in $mirror found . Only one instance allowed.\n");
+		if ("file://$mirror" eq ($ENV{CI_SHA256_MIRROR} // '') && $filename !~ m{/}) {
+			# The CI mirror is flat. Keep recursive lookup for other local mirrors.
+			$link = "$mirror/$filename";
+			return unless -f $link && !-l $link;
+		} else {
+			if (! open TMPDLS, "find $mirror -follow -name $filename 2>/dev/null |") {
+				print("Failed to search for $filename in $mirror\n");
 				return;
 			}
-		}
 
-		close TMPDLS;
+			while (defined(my $line = readline TMPDLS)) {
+				chomp ($link = $line);
+				if ($. > 1) {
+					print("$. or more instances of $filename in $mirror found . Only one instance allowed.\n");
+					return;
+				}
+			}
+
+			close TMPDLS;
+		}
 
 		if (! $link) {
 			print("No instances of $filename found in $mirror.\n");
@@ -200,7 +205,7 @@ sub download
 		}
 
 		print("Copying $filename from $link\n");
-		copy($link, "$target/$filename.dl");
+		copy($link, "$target/$filename.dl") or do { cleanup(); return; };
 
 		$hash_cmd and do {
 			if (system("cat '$target/$filename.dl' | $hash_cmd > '$target/$filename.hash'")) {

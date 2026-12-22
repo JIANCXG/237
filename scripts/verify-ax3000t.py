@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Validate resolved options before compiling and installed packages afterwards."""
 import argparse
+import json
+import re
+import subprocess
+import tarfile
 from pathlib import Path
 
 DEVICE = 'TARGET_DEVICE_mediatek_filogic_DEVICE_'
@@ -82,13 +86,58 @@ def verify_manifest(lines, root=Path('.')):
             raise ValueError(f'{name}: expected {expected}, installed {versions.get(name)}')
 
 
+BOARD = 'xiaomi_mi-router-ax3000t-mtkuboot'
+
+
+def verify_layout(dts):
+    source = re.sub(r'/\*.*?\*/|//[^\n]*', '', dts, flags=re.S)
+    ubi = re.search(r'partition@600000\s*\{([^{}]+)\}', source)
+    if not ubi or not re.search(r'label\s*=\s*"ubi"\s*;', ubi[1]) or not re.search(
+            r'reg\s*=\s*<\s*0x600000\s+0x7000000\s*>\s*;', ubi[1]):
+        raise ValueError('Expected MTK U-Boot UBI at 0x600000, size 112 MiB')
+
+
+def verify_images(factory, upgrade, metadata):
+    size = factory.stat().st_size
+    block = 128 * 1024
+    if not 0 < size <= 112 * 1024 * 1024 or size % block:
+        raise ValueError(f'Invalid UBI size: {size}')
+    with factory.open('rb') as stream:
+        for offset in range(0, size, block):
+            stream.seek(offset)
+            if stream.read(4) != b'UBI#':
+                raise ValueError(f'Invalid UBI erase block at {offset}')
+    if metadata.get('version', {}).get('board') != BOARD or BOARD.replace('_', ',') not in (
+            metadata.get('new_supported_devices') or metadata.get('supported_devices', [])):
+        raise ValueError('Unexpected sysupgrade device metadata')
+    prefix = f'sysupgrade-{BOARD}/'
+    with tarfile.open(upgrade, 'r:') as archive:
+        for name in ('CONTROL', 'kernel', 'root'):
+            members = [m for m in archive if m.name == prefix + name]
+            if len(members) != 1 or not members[0].isfile() or not members[0].size:
+                raise ValueError(f'Invalid sysupgrade member: {name}')
+            if name == 'CONTROL' and archive.extractfile(members[0]).read(256).strip() != f'BOARD={BOARD}'.encode():
+                raise ValueError('Unexpected sysupgrade CONTROL')
+    print(f'Factory {size} bytes, sysupgrade {upgrade.stat().st_size} bytes')
+
+
+def verify_target(target):
+    factory, = target.glob(f'*{BOARD}-squashfs-factory.bin')
+    upgrade, = target.glob(f'*{BOARD}-squashfs-sysupgrade.bin')
+    metadata = subprocess.check_output(['staging_dir/host/bin/fwtool', '-i', '-', upgrade])
+    verify_images(factory, upgrade, json.loads(metadata))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['config', 'firmware'])
     if parser.parse_args().stage == 'config':
+        verify_layout(Path('target/linux/mediatek/dts/mt7981b-xiaomi-mi-router-ax3000t-mtkuboot.dts').read_text())
         verify_config(Path('.config').read_text().splitlines())
     else:
-        manifests = list(Path('bin/targets/mediatek/filogic').glob('*.manifest'))
+        target = Path('bin/targets/mediatek/filogic')
+        verify_target(target)
+        manifests = list(target.glob('*.manifest'))
         if len(manifests) != 1:
             raise ValueError(f'Expected exactly one manifest: {manifests}')
         verify_manifest(manifests[0].read_text().splitlines())

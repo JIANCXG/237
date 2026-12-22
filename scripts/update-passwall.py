@@ -95,6 +95,49 @@ def refresh(root=ROOT, force=False, now=None, resolve=remote_commit):
     return changed
 
 
+def retry_status(path, digest, failed=False, now=None):
+    """An evicted Actions cache must never block a build."""
+    now = now or datetime.now(timezone.utc)
+    count = 0
+    try:
+        state = json.loads(path.read_text())
+        if state["fingerprint"] == digest:
+            last = datetime.fromisoformat(state["failed_at"])
+            count = max(0, int(state["count"]))
+            due = last + timedelta(hours=(0, 1, 3, 6, 12)[min(count, 4)])
+            if not failed and now < due:
+                print(f"Retry deferred until {due}")
+                return False
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if failed:
+        path.write_text(json.dumps(dict(fingerprint=digest, count=count + 1, failed_at=now.isoformat())))
+    return True
+
+
+def recover_release(release, root=ROOT):
+    """Repair a failed state push only for an already published matching build."""
+    digest = fingerprint(root)
+    body = (release.get("body") or "").splitlines()
+    source = release.get("target_commitish", "")
+    tag = release.get("tag_name", "")
+    if (release.get("draft") or release.get("prerelease")
+            or not re.fullmatch(r"ax3000t-passwall-\d+-\d+", tag)
+            or f"- Build fingerprint: {digest}" not in body
+            or f"- Source commit: {source}" not in body):
+        return False
+    assets = [item["name"] for item in release["assets"] if item["size"] > 0]
+    if not all(any(name.endswith(suffix) for name in assets)
+               for suffix in ("-squashfs-factory.bin", "-squashfs-sysupgrade.bin", "sha256sums")):
+        return False
+    run = next((line[9:] for line in body if line.startswith("- Build: ")), "")
+    if not run:
+        return False
+    record_success(source, digest, tag, run, root)
+    print(f"Recovered published release {tag}")
+    return True
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true", help="Check even within 72 hours")
@@ -104,7 +147,13 @@ if __name__ == "__main__":
     parser.add_argument("--build-fingerprint")
     parser.add_argument("--release-tag")
     parser.add_argument("--run-url")
+    parser.add_argument("--retry-file", type=Path)
+    parser.add_argument("--failed", action="store_true")
+    parser.add_argument("--latest-release", type=Path)
     args = parser.parse_args()
+    if args.failed:
+        retry_status(args.retry_file, args.build_fingerprint, failed=True)
+        raise SystemExit(0)
     if args.fingerprint:
         print(fingerprint())
         raise SystemExit(0)
@@ -116,7 +165,11 @@ if __name__ == "__main__":
     refresh(force=args.force)
     # Only a published release counts as success, so failed builds remain pending.
     changed = needs_build()
-    print("Build/release pending." if changed else "Current firmware already published.")
+    if changed and args.latest_release and args.latest_release.is_file():
+        changed = not recover_release(json.loads(args.latest_release.read_text()))
+    if changed and not args.force and args.retry_file:
+        changed = retry_status(args.retry_file, fingerprint())
+    print("Build/release pending." if changed else "No build due now.")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"changed={str(changed).lower()}\n")
