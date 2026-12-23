@@ -17,6 +17,9 @@ on:
       - 'scripts/update-passwall.py'
       - 'scripts/collect-ax3000t.py'
       - 'scripts/prepare-passwall.sh'
+      - 'scripts/verify-ax3000t.py'
+      - 'scripts/download.pl'
+      - 'scripts/build-ax3000t.sh'
       - 'scripts/tests/**'
       - 'defconfig/mt7981-ax3000t.config'
       - 'feeds.conf.default'
@@ -31,23 +34,33 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository == 'JIANCXG/237'
+    if: github.repository == 'JIANCXG/237' && github.ref == 'refs/heads/openwrt-24.10-6.6'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
+      fingerprint: ${{ steps.commit.outputs.digest }}
       changed: ${{ steps.update.outputs.changed }}
       source_ref: ${{ steps.commit.outputs.source_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: openwrt-24.10-6.6
+      - uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/retry.json
+          key: ax3000t-retry-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ax3000t-retry-
       - name: Check upstream
         id: update
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 -m unittest discover -s scripts/tests -v
-          args=()
+          args=(--retry-file "$RUNNER_TEMP/retry.json")
+          if [[ "$EVENT_NAME" == schedule ]] && gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"; then
+            args+=(--latest-release "$RUNNER_TEMP/latest.json")
+          fi
           if [ "$EVENT_NAME" != schedule ]; then args+=(--force); fi
           python3 scripts/update-passwall.py "${args[@]}"
       - name: Save checked time and updated pins
@@ -55,11 +68,12 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add feeds.conf.default .github/passwall-upstream.json
+          git add feeds.conf.default .github/passwall-upstream.json .github/ax3000t-last-success.json
           if ! git diff --cached --quiet; then
             git commit -m 'chore: check and refresh PassWall upstream pins'
             git push origin HEAD:openwrt-24.10-6.6
           fi
+          echo "digest=$(python3 scripts/update-passwall.py --fingerprint)" >> "$GITHUB_OUTPUT"
           echo "source_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Summarize check
         env:
@@ -78,3 +92,27 @@ jobs:
     uses: ./.github/workflows/build-ax3000t.yml
     with:
       source_ref: ${{ needs.check.outputs.source_ref }}
+
+  remember_failure:
+    needs: [check, build]
+    if: failure() && needs.check.result == 'success' && needs.build.result == 'failure'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.check.outputs.source_ref }}
+          persist-credentials: false
+      - uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/retry.json
+          key: ax3000t-retry-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ax3000t-retry-
+      - env:
+          DIGEST: ${{ needs.check.outputs.fingerprint }}
+        run: python3 scripts/update-passwall.py --failed --build-fingerprint "$DIGEST" --retry-file "$RUNNER_TEMP/retry.json"
+      - uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/retry.json
+          key: ax3000t-retry-${{ github.run_id }}-${{ github.run_attempt }}

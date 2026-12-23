@@ -10,7 +10,7 @@ def collect(root=Path.cwd()):
     output = root / "firmware"
     images = sorted(target.glob("*xiaomi_mi-router-ax3000t-mtkuboot-*"))
     for suffix in ("-squashfs-factory.bin", "-squashfs-sysupgrade.bin"):
-        matches = [path for path in images if path.name.endswith(suffix)]
+        matches = [path for path in images if path.name.endswith("xiaomi_mi-router-ax3000t-mtkuboot" + suffix)]
         if len(matches) != 1 or matches[0].stat().st_size == 0:
             raise ValueError(f"Expected one nonempty AX3000T mtkuboot 112M {suffix} image")
     files = images + sorted(target.glob("*.manifest")) + sorted(target.glob("*.buildinfo"))
@@ -26,7 +26,11 @@ def collect(root=Path.cwd()):
         shutil.copy2(path, output / path.name)
     sums = []
     for path in sorted(output.iterdir()):
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        hasher = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
         sums.append(f"{digest}  {path.name}\n")
     (output / "sha256sums").write_text("".join(sums), encoding="utf-8", newline="\n")
 

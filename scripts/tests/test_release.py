@@ -1,10 +1,13 @@
 import hashlib
+import io
+import tarfile
 import importlib.util
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Event
 import unittest
 
 
@@ -16,6 +19,7 @@ def load(name, filename):
 
 
 updater = load("updater", "update-passwall.py")
+verify = load("verify", "verify-ax3000t.py")
 collector = load("collector", "collect-ax3000t.py")
 
 
@@ -49,6 +53,33 @@ class ReleaseTests(unittest.TestCase):
     def success(self):
         updater.record_success(self.git("rev-parse", "HEAD"), updater.fingerprint(self.root),
                                "test-release", "https://example.invalid/run", self.root)
+
+    def test_failure_backoff_and_reset(self):
+        cache = self.root / 'retry'
+        for hours in (1, 3, 6, 12, 12):
+            updater.retry_status(cache, 'one', True, self.now)
+            due = self.now + timedelta(hours=hours)
+            self.assertFalse(updater.retry_status(cache, 'one', now=due - timedelta(seconds=1)))
+            self.assertTrue(updater.retry_status(cache, 'one', now=due))
+            self.assertTrue(updater.retry_status(cache, 'two', now=self.now))
+            self.now = due
+        updater.retry_status(cache, 'two', True, self.now)
+        self.assertTrue(updater.retry_status(cache, 'two', now=self.now + timedelta(hours=1)))
+
+    def test_recover_only_matching_release(self):
+        source = self.git("rev-parse", "HEAD")
+        digest = updater.fingerprint(self.root)
+        release = dict(target_commitish=source, tag_name="ax3000t-passwall-123-1",
+                       body=f"- Source commit: {source}\n- Build fingerprint: {digest}\n- Build: https://example.invalid",
+                       assets=[dict(name=name, size=1) for name in
+                               ("fw-squashfs-factory.bin", "fw-squashfs-sysupgrade.bin", "sha256sums")])
+        self.assertFalse(updater.recover_release(dict(release, draft=True), self.root))
+        self.assertFalse(updater.recover_release(dict(release, assets=[]), self.root))
+        self.assertTrue(updater.recover_release(release, self.root))
+        self.assertFalse(updater.needs_build(self.root))
+        (self.root / "config").write_text("new")
+        self.commit()
+        self.assertFalse(updater.recover_release(release, self.root))
 
     def test_unpublished_build_remains_pending_within_gate(self):
         def forbidden(*args):
@@ -123,6 +154,42 @@ class ReleaseTests(unittest.TestCase):
             updater.refresh(self.root, force=True, now=self.now, resolve=lambda *args: "a" * 40)
         self.assertEqual(before, (self.lock.read_bytes(), feeds.read_bytes()))
 
+    def test_parallel_refresh_at_exact_boundary(self):
+        ready = Event()
+
+        def resolve(url, branch):
+            if (url, branch) == updater.SOURCES['passwall_luci']:
+                self.assertTrue(ready.wait(5), 'resolvers did not overlap')
+            else:
+                ready.set()
+            return 'b' * 40
+
+        deadline = self.now + timedelta(hours=72)
+        self.assertFalse(updater.refresh(self.root, now=deadline - timedelta(seconds=1),
+                                         resolve=lambda *args: self.fail('early refresh')))
+        self.assertTrue(updater.refresh(self.root, now=deadline, resolve=resolve))
+        self.assertEqual(list(json.loads(self.lock.read_text())['commits']), list(updater.SOURCES))
+
+    def test_multiblock_image(self):
+        target = self.make_assets()
+        image = next(target.glob('*factory.bin'))
+        image.write_bytes(b'x' * (2 * 1024 * 1024 + 1))
+        collector.collect(self.root)
+        sums = (self.root / 'firmware/sha256sums').read_text().splitlines()
+        self.assertIn(f'{hashlib.sha256(image.read_bytes()).hexdigest()}  {image.name}', sums)
+
+    def test_empty_image(self):
+        next(self.make_assets().glob('*factory.bin')).write_bytes(b'')
+        with self.assertRaises(ValueError):
+            collector.collect(self.root)
+
+    def test_duplicate_upgrade(self):
+        target = self.make_assets()
+        image = next(target.glob('*sysupgrade.bin'))
+        (target / ('extra-' + image.name)).write_bytes(b'extra')
+        with self.assertRaises(ValueError):
+            collector.collect(self.root)
+
     def make_assets(self):
         target = self.root / "bin/targets/mediatek/filogic"
         target.mkdir(parents=True)
@@ -161,6 +228,65 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             collector.collect(self.root)
         self.assertFalse((self.root / "firmware").exists())
+
+
+class VerificationTests(unittest.TestCase):
+    def test_layout(self):
+        layout = 'partition@600000 { label = "ubi"; reg = <0x600000 0x7000000>; };'
+        verify.verify_layout(layout)
+        with self.assertRaises(ValueError):
+            verify.verify_layout(layout.replace('0x7000000', '0x6000000'))
+
+    def test_images(self):
+        with tempfile.TemporaryDirectory() as folder:
+            factory = Path(folder) / 'factory'
+            upgrade = Path(folder) / 'upgrade'
+            factory.write_bytes(b'UBI#'.ljust(131072, b'x'))
+            metadata = dict(version=dict(board=verify.BOARD), supported_devices=[verify.BOARD.replace('_', ',')])
+            with tarfile.open(upgrade, 'w') as tar:
+                for name in ('CONTROL', 'kernel', 'root'):
+                    member = tarfile.TarInfo('sysupgrade-' + verify.BOARD + '/' + name)
+                    data = ('BOARD=' + verify.BOARD).encode()
+                    member.size = len(data)
+                    tar.addfile(member, io.BytesIO(data))
+            verify.verify_images(factory, upgrade, metadata)
+            with self.assertRaises(ValueError):
+                verify.verify_images(factory, upgrade, dict(metadata, supported_devices=['stock']))
+            with self.assertRaises(ValueError):
+                verify.verify_images(factory, factory, {})
+            factory.write_bytes(b'x' * 131072)
+            with self.assertRaises(ValueError):
+                verify.verify_images(factory, upgrade, metadata)
+
+    def test_config_modules_and_conflicts(self):
+        lines = ['CONFIG_' + key + '=y' for key in verify.OPTIONS]
+        lines += ['CONFIG_PACKAGE_' + name + '=y' for name in verify.REQUIRED]
+        lines.append('CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-mtkuboot=y')
+        verify.verify_config(lines + ['CONFIG_PACKAGE_kmod-mt7915e=m'])
+        for conflict in ['PACKAGE_kmod-mt7915e=y', 'PACKAGE_samba4-server=m',
+                         'PACKAGE_luci-ssl=y', 'PACKAGE_luci-app-passwall2=y',
+                         'TARGET_DEVICE_mediatek_filogic_DEVICE_other=y']:
+            with self.subTest(conflict=conflict), self.assertRaises(ValueError):
+                verify.verify_config(lines + ['CONFIG_' + conflict])
+        lines.remove('CONFIG_SING_BOX_BUILD_QUIC=y')
+        with self.assertRaises(ValueError):
+            verify.verify_config(lines)
+
+    def test_manifest_versions_and_tls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, path in verify.RECIPES.items():
+                (root / path).mkdir(parents=True)
+                key = 'PKG_UPSTREAM_VERSION' if name == 'dnsmasq-full' else 'PKG_VERSION'
+                (root / path / 'Makefile').write_text(key + ':=1\nPKG_RELEASE:=2\n')
+            lines = [name + ' - 1-r2' for name in verify.REQUIRED]
+            lines += ['libustream-openssl20201210 - 1-r2', 'dnsmasq-full - 1-r2']
+            verify.verify_manifest(lines, root)
+            for extra in ['libustream-wolfssl - 1', 'wireguard-tools - 1', 'samba4-server - 1']:
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    verify.verify_manifest(lines + [extra], root)
+            with self.assertRaises(ValueError):
+                verify.verify_manifest(lines[:-1] + ['dnsmasq-full - 1-r3'], root)
 
 
 if __name__ == "__main__":
