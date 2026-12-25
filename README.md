@@ -6,10 +6,11 @@
 
 - 唯一预设：[`defconfig/mt7981-ax3000t.config`](defconfig/mt7981-ax3000t.config)。
 - 平台：MediaTek Filogic / MT7981，Linux 6.6 系列内核。
-- 设备：`xiaomi_mi-router-ax3000t-mtkuboot`，MTK U-Boot 112M 大分区布局。
+- 设备：通用版 `xiaomi_mi-router-ax3000t-mtkuboot` 和 AN8855 专用版 `xiaomi_mi-router-ax3000t-mtkuboot-an8855`，都使用 MTK U-Boot 112M 大分区布局。
 - 分区：UBI 从 `0x600000` 开始，大小为 `0x7000000`（112 MiB）；内核与根文件系统位于同一个 UBI 分区，112M 并非刷入后的剩余可用空间。
 - 无线：联发科 `mt_wifi` 厂商驱动及 `mtwifi-cfg` 管理组件。
 - LuCI HTTPS：统一使用 OpenSSL 后端。
+- LuCI 内置 Argon 与 Bootstrap。首次安装默认使用 Argon，可在 **系统 → 系统 → 语言和样式** 中切换。
 - 包含官方最新版中文版 PassWall、Xray 与 Sing-box 双核心及 SmartDNS；PassWall、基础软件源及 Go 工具链的上游提交统一固定在 `feeds.conf.default` 与 `.github/passwall-upstream.json`。Sing-box 启用 QUIC 和 uTLS 支持。
 - 包含 adblock-fast、LuCI 管理界面、中文语言包及其推荐的规则处理工具 `gawk`、`grep`、`sed`、`coreutils-sort`；首次刷入后在服务页面配置规则并启用，建议使用精简域名名单以控制内存占用。
 - 不包含 Samba4 文件共享、网络唤醒和 WireGuard。
@@ -26,7 +27,7 @@
 
 流程与 `JIANCXG/hanwckf` 一致：检查上游 → 编译校验 → 发布 Release → 记录成功版本。每次发布使用 `ax3000t-passwall-运行ID-尝试次数` 唯一标签，发布说明记录精确源码提交及 PassWall、依赖包和 Go 工具链版本。固件、软件包清单、构建配置和上游版本文件平铺上传，并附带覆盖全部附件的 `sha256sums`。
 
-工作流从唯一预设生成 `.config`，并检查 mtkuboot 设备选择、厂商无线驱动、PassWall、Xray、Sing-box 及 adblock-fast（含中文界面）是否包含、Samba4 等已移除功能是否禁用，以及该布局的 factory 和 sysupgrade 镜像是否生成。
+工作流从唯一预设生成 `.config`，验证两个 mtkuboot 设备目标、Argon、厂商无线驱动、PassWall、Xray、Sing-box 及 adblock-fast（含中文界面），并检查每个目标的 factory 和 sysupgrade 镜像及其设备标识。
 
 ## PassWall 自动更新
 
@@ -40,13 +41,15 @@ Go 工具链使用 `sbwml/packages_lang_golang` 的 `27.x` 分支（固定提交
 
 产物包括：
 
-- `*xiaomi_mi-router-ax3000t-mtkuboot-squashfs-factory.bin`：匹配 MTK U-Boot 112M 大分区布局的刷入镜像。
-- `*xiaomi_mi-router-ax3000t-mtkuboot-squashfs-sysupgrade.bin`：该布局下的系统升级镜像。
+- `*xiaomi_mi-router-ax3000t-mtkuboot-squashfs-{factory,sysupgrade}.bin`：通用版，设备树包含 MT7531 和 AN8855。
+- `*xiaomi_mi-router-ax3000t-mtkuboot-an8855-squashfs-{factory,sysupgrade}.bin`：AN8855 专用版，仅用于确认采用 AN8855 交换芯片的设备。
 - AX3000T 的其他生成文件、校验信息及构建信息。
 - `ax3000t.build.config`：编译实际使用的完整配置。
 - `passwall-upstream.json`：PassWall、依赖包和 Go 工具链的固定提交及最近检查时间。
 
 这些镜像仅适用于 MTK U-Boot（`mtkuboot`）112M 大分区布局，不适用于原厂布局或 OpenWrt U-Boot（`ubootmod`）布局。原厂设备需要先按对应教程完成引导与布局迁移，不能直接把此固件当作原厂布局升级包；`factory.bin` 也不是小米官方网页升级包。
+
+每个版本使用各自的 `sysupgrade.bin`。通用版如需切到 AN8855 专用版，确认交换芯片后通过 MTK U-Boot 刷入专用版 `factory.bin`。识别不了交换芯片时，选择通用版。
 
 历史 Release 可能仍是原厂布局，请以每次发布说明及固件文件名中的 `mtkuboot` 标识为准。
 

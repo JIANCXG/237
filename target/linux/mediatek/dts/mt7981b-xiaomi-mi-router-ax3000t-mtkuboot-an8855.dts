@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "mt7981b-xiaomi-mi-router-ax3000t-mtkuboot.dts"
+
+/ {
+	model = "Xiaomi Mi Router AX3000T (MTK U-Boot layout, AN8855)";
+	compatible = "xiaomi,mi-router-ax3000t-mtkuboot-an8855", "mediatek,mt7981";
+};
+
+&switch {
+	status = "disabled";
+};

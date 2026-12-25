@@ -185,7 +185,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_duplicate_upgrade(self):
         target = self.make_assets()
-        image = next(target.glob('*sysupgrade.bin'))
+        image = next(target.glob('*-an8855-squashfs-sysupgrade.bin'))
         (target / ('extra-' + image.name)).write_bytes(b'extra')
         with self.assertRaises(ValueError):
             collector.collect(self.root)
@@ -193,9 +193,11 @@ class ReleaseTests(unittest.TestCase):
     def make_assets(self):
         target = self.root / "bin/targets/mediatek/filogic"
         target.mkdir(parents=True)
-        for name in ("firmware-xiaomi_mi-router-ax3000t-mtkuboot-squashfs-factory.bin",
-                     "firmware-xiaomi_mi-router-ax3000t-mtkuboot-squashfs-sysupgrade.bin",
-                     "firmware.manifest", "profiles.json", "passwall-upstream.json", "config.buildinfo"):
+        for board in verify.BOARDS:
+            for kind in ('factory', 'sysupgrade'):
+                name = f'firmware-{board}-squashfs-{kind}.bin'
+                (target / name).write_text(name)
+        for name in ("firmware.manifest", "profiles.json", "passwall-upstream.json", "config.buildinfo"):
             (target / name).write_text(name)
         (self.root / "ax3000t.build.config").write_text("CONFIG_TARGET=y\n")
         return target
@@ -205,7 +207,7 @@ class ReleaseTests(unittest.TestCase):
         collector.collect(self.root)
         output = self.root / "firmware"
         lines = (output / "sha256sums").read_text().splitlines()
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), 9)
         for line in lines:
             digest, name = line.split("  ", 1)
             self.assertEqual(digest, hashlib.sha256((output / name).read_bytes()).hexdigest())
@@ -214,14 +216,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_missing_upgrade_image_blocks_publication(self):
         target = self.make_assets()
-        next(target.glob("*sysupgrade.bin")).unlink()
+        next(target.glob("*-an8855-squashfs-sysupgrade.bin")).unlink()
         with self.assertRaises(ValueError):
             collector.collect(self.root)
         self.assertFalse((self.root / "firmware").exists())
 
     def test_stock_and_ubootmod_images_cannot_replace_mtkuboot(self):
         target = self.make_assets()
-        next(target.glob("*sysupgrade.bin")).unlink()
+        next(target.glob("*-mtkuboot-squashfs-sysupgrade.bin")).unlink()
         for name in ("firmware-xiaomi_mi-router-ax3000t-squashfs-sysupgrade.bin",
                      "firmware-xiaomi_mi-router-ax3000t-ubootmod-sysupgrade.itb"):
             (target / name).write_text(name)
@@ -239,38 +241,40 @@ class VerificationTests(unittest.TestCase):
 
     def test_images(self):
         with tempfile.TemporaryDirectory() as folder:
+            board = verify.BOARDS[1]
             factory = Path(folder) / 'factory'
             upgrade = Path(folder) / 'upgrade'
             factory.write_bytes(b'UBI#'.ljust(131072, b'x'))
-            metadata = dict(version=dict(board=verify.BOARD), supported_devices=[verify.BOARD.replace('_', ',')])
+            metadata = dict(version=dict(board=board), supported_devices=[board.replace('_', ',')])
             with tarfile.open(upgrade, 'w') as tar:
                 for name in ('CONTROL', 'kernel', 'root'):
-                    member = tarfile.TarInfo('sysupgrade-' + verify.BOARD + '/' + name)
-                    data = ('BOARD=' + verify.BOARD).encode()
+                    member = tarfile.TarInfo('sysupgrade-' + board + '/' + name)
+                    data = ('BOARD=' + board).encode()
                     member.size = len(data)
                     tar.addfile(member, io.BytesIO(data))
-            verify.verify_images(factory, upgrade, metadata)
+            verify.verify_images(factory, upgrade, metadata, board)
             with self.assertRaises(ValueError):
-                verify.verify_images(factory, upgrade, dict(metadata, supported_devices=['stock']))
+                generic_metadata = dict(metadata, supported_devices=[verify.BOARD.replace('_', ',')])
+                verify.verify_images(factory, upgrade, generic_metadata, board)
             with self.assertRaises(ValueError):
-                verify.verify_images(factory, factory, {})
+                verify.verify_images(factory, factory, {}, board)
             factory.write_bytes(b'x' * 131072)
             with self.assertRaises(ValueError):
-                verify.verify_images(factory, upgrade, metadata)
+                verify.verify_images(factory, upgrade, metadata, board)
 
     def test_config_modules_and_conflicts(self):
         lines = ['CONFIG_' + key + '=y' for key in verify.OPTIONS]
         lines += ['CONFIG_PACKAGE_' + name + '=y' for name in verify.REQUIRED]
-        lines.append('CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-mtkuboot=y')
+        lines += ['CONFIG_' + verify.DEVICE + board + '=y' for board in verify.BOARDS]
         verify.verify_config(lines + ['CONFIG_PACKAGE_kmod-mt7915e=m'])
         for conflict in ['PACKAGE_kmod-mt7915e=y', 'PACKAGE_samba4-server=m',
                          'PACKAGE_luci-ssl=y', 'PACKAGE_luci-app-passwall2=y',
                          'TARGET_DEVICE_mediatek_filogic_DEVICE_other=y']:
             with self.subTest(conflict=conflict), self.assertRaises(ValueError):
                 verify.verify_config(lines + ['CONFIG_' + conflict])
-        lines.remove('CONFIG_SING_BOX_BUILD_QUIC=y')
-        with self.assertRaises(ValueError):
-            verify.verify_config(lines)
+        for required in ('CONFIG_SING_BOX_BUILD_QUIC=y', 'CONFIG_PACKAGE_luci-theme-argon=y', lines[-1]):
+            with self.subTest(required=required), self.assertRaises(ValueError):
+                verify.verify_config([line for line in lines if line != required])
 
     def test_manifest_versions_and_tls(self):
         with tempfile.TemporaryDirectory() as folder:

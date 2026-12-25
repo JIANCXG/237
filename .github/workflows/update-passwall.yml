@@ -24,6 +24,9 @@ on:
       - 'defconfig/mt7981-ax3000t.config'
       - 'feeds.conf.default'
       - 'package/network/services/dnsmasq/**'
+      - 'target/linux/mediatek/dts/mt7981b-xiaomi-mi-router-*.dts*'
+      - 'target/linux/mediatek/filogic/base-files/etc/board.d/02_network'
+      - 'target/linux/mediatek/image/filogic.mk'
 
 permissions:
   contents: write

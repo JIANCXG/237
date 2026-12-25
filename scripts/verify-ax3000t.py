@@ -8,10 +8,12 @@ import tarfile
 from pathlib import Path
 
 DEVICE = 'TARGET_DEVICE_mediatek_filogic_DEVICE_'
+BOARD = 'xiaomi_mi-router-ax3000t-mtkuboot'
+BOARDS = (BOARD, BOARD + '-an8855')
 REQUIRED = '''kmod-mt_wifi kmod-conninfra kmod-warp mtwifi-cfg luci-app-mtwifi-cfg
 luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box smartdns
 gawk grep sed coreutils-sort adblock-fast luci-app-adblock-fast
-luci-i18n-adblock-fast-zh-cn luci-ssl-openssl'''.split()
+luci-i18n-adblock-fast-zh-cn luci-ssl-openssl luci-theme-bootstrap luci-theme-argon'''.split()
 OPTIONS = '''TARGET_mediatek_filogic TARGET_ROOTFS_INITRAMFS MTK_FIRST_IF_MT7981
 MTK_CONNINFRA_APSOC_MT7981 PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy
 PACKAGE_luci-app-passwall_INCLUDE_SingBox SING_BOX_BUILD_QUIC SING_BOX_BUILD_UTLS
@@ -46,9 +48,9 @@ def verify_config(lines):
             enabled.append(option.removeprefix('CONFIG_'))
         if option.startswith('CONFIG_PACKAGE_') and value == 'm':
             modules.add(option.removeprefix('CONFIG_PACKAGE_'))
-    devices = [key for key in enabled if key.startswith(DEVICE)]
-    if devices != [DEVICE + 'xiaomi_mi-router-ax3000t-mtkuboot']:
-        raise ValueError(f'Unexpected devices: {devices}')
+    devices = {key.removeprefix(DEVICE) for key in enabled if key.startswith(DEVICE)}
+    if devices != set(BOARDS):
+        raise ValueError(f'Unexpected devices: {sorted(devices)}')
     missing = sorted(set(OPTIONS) - set(enabled))
     if missing:
         raise ValueError(f'Missing options: {missing}')
@@ -86,9 +88,6 @@ def verify_manifest(lines, root=Path('.')):
             raise ValueError(f'{name}: expected {expected}, installed {versions.get(name)}')
 
 
-BOARD = 'xiaomi_mi-router-ax3000t-mtkuboot'
-
-
 def verify_layout(dts):
     source = re.sub(r'/\*.*?\*/|//[^\n]*', '', dts, flags=re.S)
     ubi = re.search(r'partition@600000\s*\{([^{}]+)\}', source)
@@ -97,7 +96,7 @@ def verify_layout(dts):
         raise ValueError('Expected MTK U-Boot UBI at 0x600000, size 112 MiB')
 
 
-def verify_images(factory, upgrade, metadata):
+def verify_images(factory, upgrade, metadata, board):
     size = factory.stat().st_size
     block = 128 * 1024
     if not 0 < size <= 112 * 1024 * 1024 or size % block:
@@ -107,25 +106,26 @@ def verify_images(factory, upgrade, metadata):
             stream.seek(offset)
             if stream.read(4) != b'UBI#':
                 raise ValueError(f'Invalid UBI erase block at {offset}')
-    if metadata.get('version', {}).get('board') != BOARD or BOARD.replace('_', ',') not in (
-            metadata.get('new_supported_devices') or metadata.get('supported_devices', [])):
-        raise ValueError('Unexpected sysupgrade device metadata')
-    prefix = f'sysupgrade-{BOARD}/'
+    supported_devices = metadata.get('new_supported_devices') or metadata.get('supported_devices')
+    if metadata.get('version', {}).get('board') != board or supported_devices != [board.replace('_', ',')]:
+        raise ValueError(f'Unexpected sysupgrade device metadata for {board}')
+    prefix = f'sysupgrade-{board}/'
     with tarfile.open(upgrade, 'r:') as archive:
         for name in ('CONTROL', 'kernel', 'root'):
             members = [m for m in archive if m.name == prefix + name]
             if len(members) != 1 or not members[0].isfile() or not members[0].size:
                 raise ValueError(f'Invalid sysupgrade member: {name}')
-            if name == 'CONTROL' and archive.extractfile(members[0]).read(256).strip() != f'BOARD={BOARD}'.encode():
+            if name == 'CONTROL' and archive.extractfile(members[0]).read(256).strip() != f'BOARD={board}'.encode():
                 raise ValueError('Unexpected sysupgrade CONTROL')
-    print(f'Factory {size} bytes, sysupgrade {upgrade.stat().st_size} bytes')
+    print(f'{board}: factory {size} bytes, sysupgrade {upgrade.stat().st_size} bytes')
 
 
 def verify_target(target):
-    factory, = target.glob(f'*{BOARD}-squashfs-factory.bin')
-    upgrade, = target.glob(f'*{BOARD}-squashfs-sysupgrade.bin')
-    metadata = subprocess.check_output(['staging_dir/host/bin/fwtool', '-i', '-', upgrade])
-    verify_images(factory, upgrade, json.loads(metadata))
+    for board in BOARDS:
+        factory, = target.glob(f'*{board}-squashfs-factory.bin')
+        upgrade, = target.glob(f'*{board}-squashfs-sysupgrade.bin')
+        metadata = subprocess.check_output(['staging_dir/host/bin/fwtool', '-i', '-', upgrade])
+        verify_images(factory, upgrade, json.loads(metadata), board)
 
 
 if __name__ == '__main__':

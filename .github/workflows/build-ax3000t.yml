@@ -103,7 +103,7 @@ jobs:
           bash scripts/build-ax3000t.sh compile
           cmp ax3000t.build.config .config
 
-      - name: Verify firmware packages and migration image
+      - name: Verify firmware packages and both image variants
         run: |
           python3 scripts/verify-ax3000t.py firmware
           cp .github/passwall-upstream.json bin/targets/mediatek/filogic/passwall-upstream.json
@@ -203,7 +203,12 @@ jobs:
           小米 AX3000T MTK U-Boot（mtkuboot）112M 大分区固件，OpenWrt 24.10 / Linux 6.6。
 
           包含联发科厂商无线驱动、中文版 PassWall、Xray、Sing-box、SmartDNS 和 adblock-fast（中文管理界面），并内置其推荐的 gawk、grep、sed 和 coreutils-sort 工具。
-          squashfs-factory.bin 用于匹配该布局的 MTK U-Boot 刷入流程，sysupgrade.bin 用于该布局的后续升级。
+          LuCI 内置 Argon 和 Bootstrap。首次安装默认使用 Argon。
+
+          - mtkuboot-squashfs-*：通用镜像，设备树包含 MT7531 和 AN8855。
+          - mtkuboot-an8855-squashfs-*：AN8855 专用镜像，仅用于确认采用 AN8855 的设备。
+
+          squashfs-factory.bin 用于该布局的 MTK U-Boot 刷入流程。sysupgrade.bin 用于同一型号标识下的后续升级，通用版和 AN8855 专用版各有对应的升级镜像。
           仅适用于 MTK U-Boot 112M 大分区布局，不适用于原厂布局或 OpenWrt U-Boot（ubootmod）布局。
           UBI 分区起始地址 0x600000，大小 0x7000000（112 MiB）；112M 并非刷入后的剩余可用空间。
 

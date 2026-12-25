@@ -2453,6 +2453,13 @@ define Device/xiaomi_mi-router-ax3000t-mtkuboot
 endef
 TARGET_DEVICES += xiaomi_mi-router-ax3000t-mtkuboot
 
+define Device/xiaomi_mi-router-ax3000t-mtkuboot-an8855
+  $(call Device/xiaomi_mi-router-ax3000t-mtkuboot)
+  DEVICE_VARIANT := (MTK U-Boot layout, AN8855)
+  DEVICE_DTS := mt7981b-xiaomi-mi-router-ax3000t-mtkuboot-an8855
+endef
+TARGET_DEVICES += xiaomi_mi-router-ax3000t-mtkuboot-an8855
+
 define Device/xiaomi_mi-router-ax3000t-ubootmod
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := Mi Router AX3000T
