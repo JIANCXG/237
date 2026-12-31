@@ -1,5 +1,5 @@
-src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^d7933a0dec4007e09f1f0db4e902c3088c889ed7
-src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git^d853f6cf4851aa4ff3588a75e3a7a9a01caa2163
+src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^e44861ad311a8674732960b05ff7c4bd25985eec
+src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git^b68d07151acf7ececda2e00194d337a77bdf3562
 src-git packages https://github.com/immortalwrt/packages.git^c9704be2555700c0a887c1be6e6af8266eb7cd26
 src-git luci https://github.com/immortalwrt/luci.git^ae91dc6da042e94d8bcb1b4196c7d07374149e53
 src-git routing https://github.com/openwrt/routing.git^bf42dc68ac85371b348b2ddc46f34bfa5f81239c
